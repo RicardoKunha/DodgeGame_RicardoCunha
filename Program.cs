@@ -1,231 +1,235 @@
 ﻿using System.Diagnostics;
 using Silk.NET.SDL;
-
+using Silk.NET.Maths;
+using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.PixelFormats;
 namespace TheAdventure;
-
 public static class Program
+{   
+    static bool quit = false;
+
+    // AI-generated
+
+  static unsafe Texture* LoadTextureFromImage(Sdl sdl, Renderer* renderer, string path)
 {
+    using Image<Rgba32> image = Image.Load<Rgba32>(path);
+
+    int width = image.Width;
+    int height = image.Height;
+
+    byte[] pixels = new byte[width * height * 4];
+    image.CopyPixelDataTo(pixels);
+
+    fixed (byte* ptr = pixels)
+    {
+        Texture* texture = sdl.CreateTexture(
+            renderer,
+            (uint)PixelFormatEnum.Bgra8888,
+            (int)TextureAccess.Static,
+            width,
+            height
+        );
+
+        sdl.UpdateTexture(texture, null, ptr, width * 4);
+
+        return texture;
+    }
+}
+    // end AI-generated
+
+    static void UpdateMenu(ReadOnlySpan<byte> keyboardState, ref GameState state)
+    {
+        if (keyboardState[(int)KeyCode.P] != 0) //plays game
+        {
+            state = GameState.Playing;
+        }
+
+        if (keyboardState[(int)KeyCode.H] != 0) //shows highscores
+        {
+            state=GameState.HighScores;
+        }
+
+        if(keyboardState[(int)KeyCode.Escape] != 0) //quits game
+        {
+            quit = true;
+        }
+    }
+    static void RenderMenu(GameContext gctx)
+    {
+        unsafe
+        {   
+            var r =  (Renderer*)gctx.Renderer;
+            gctx.SDL.SetRenderDrawColor(r, 0, 0, 0, 255);
+            gctx.SDL.RenderClear(r);
+            gctx.Font.DrawText("DODGE GAME", 120, 150);
+            gctx.Font.DrawText("PLAY : PRESS P", 120, 300);
+            gctx.Font.DrawText("HIGHSCORES : PRESS H", 120, 360);
+            gctx.Font.DrawText("QUIT : PRESS ESC", 120, 420);
+            gctx.SDL.RenderPresent(r);
+            
+        }
+    }
+
+    static void RenderGame(GameContext gctx)
+    {
+        unsafe
+        {
+            var r = (Renderer*)gctx.Renderer;
+            gctx.SDL.SetRenderDrawColor(r, 0, 0, 0, 255);
+            gctx.SDL.RenderClear(r);
+
+            //player color depends on invincibility state
+             if (gctx.Game.Player.IsInvincible){
+                gctx.SDL.SetRenderDrawColor(r, 0, 0, 255, 80);} //blue
+             else{
+                gctx.SDL.SetRenderDrawColor(r, 0, 255, 0, 255);} //green
+
+
+                var playerRect = new Rectangle<int>
+                (
+                    gctx.Game.Player.posX,
+                    gctx.Game.Player.posY,
+                    Player.size, //width
+                    Player.size //height
+                );
+    
+                gctx.SDL.RenderFillRect(r, &playerRect);
+
+                gctx.SDL.SetRenderDrawColor(r, 255, 0, 0, 255); //red
+
+                foreach (var enemy in gctx.Game.Enemies)
+                {
+                    var enemyRect = new Rectangle<int>
+                    (
+                        enemy.posX,
+                        enemy.posY,
+                        Enemy.size, //width
+                        Enemy.size //height
+                    );
+                     gctx.SDL.RenderFillRect(r, &enemyRect);
+                }
+                gctx.Font.DrawText($"SCORE: {gctx.Game.Score/60} ! ENEMIES: {gctx.Game.Enemies.Count}", 10, 10);
+                gctx.SDL.RenderPresent(r);
+        }
+    }
+    
+    static void RenderHighScores(GameContext gctx)
+    {
+        unsafe
+        {
+            var r=(Renderer*)gctx.Renderer;
+            gctx.SDL.SetRenderDrawColor(r,0,0,0,255);
+            gctx.SDL.RenderClear(r);
+
+            gctx.Font.DrawText("HIGH SCORES", 120, 100);
+
+            var scores = HighScoreManager.LoadScores();
+
+            int y = 150;
+
+            foreach(var score in scores)
+            {
+                gctx.Font.DrawText(
+                    score.ToString(),
+                    120,
+                    y
+                );
+
+                y+=40;
+            }
+
+            gctx.Font.DrawText(
+                "RETURN : PRESS M",
+                100,
+                650
+            );
+
+         gctx.SDL.RenderPresent(r);
+        }
+    }
+
+    static void UpdateHighScores(ReadOnlySpan<byte> keyboardState,ref GameState state){
+        if(keyboardState[(int)KeyCode.M] != 0)
+        {
+            state=GameState.Menu;
+        }
+    }
+
     public static void Main()
     {
         var sdl = new Sdl(new SdlContext());
-
-        UInt64 framesRenderedCounter = 0;
-        var timer = new Stopwatch();
-
+        GameContext gctx;
+        GameState state = GameState.Menu;
         ReadOnlySpan<byte> keyboardState;
-        unsafe
-        {
-            keyboardState = new(sdl.GetKeyboardState(null), (int)KeyCode.Count);
-        }
-
-        Span<byte> mouseButtonStates = stackalloc byte[(int)MouseButton.Count];
-
         var ev = new Event();
 
-        var sdlInitResult = sdl.Init(Sdl.InitVideo | Sdl.InitAudio | Sdl.InitEvents | Sdl.InitTimer | Sdl.InitGamecontroller |
-                                     Sdl.InitJoystick);
-        if (sdlInitResult < 0)
-        {
-            throw new InvalidOperationException("Failed to initialize SDL.");
-        }
+        //Init sdl
+        sdl.Init(Sdl.InitVideo | Sdl.InitEvents);
 
         IntPtr window;
+        IntPtr renderer;
+
         unsafe
         {
             window = (IntPtr)sdl.CreateWindow(
-                "The Adventure", Sdl.WindowposUndefined, Sdl.WindowposUndefined, 800, 800,
-                (uint)WindowFlags.Resizable | (uint)WindowFlags.AllowHighdpi
+                "Dodge Game",
+                Sdl.WindowposUndefined,
+                Sdl.WindowposUndefined,
+                800,
+                800,
+                (uint)WindowFlags.Resizable
             );
 
-            if (window == IntPtr.Zero)
-            {
-                var ex = sdl.GetErrorAsException();
-                if (ex != null)
-                {
-                    throw ex;
-                }
-
-                throw new Exception("Failed to create window.");
-            }
-        }
-
-        IntPtr renderer;
-        unsafe
-        {
             renderer = (IntPtr)sdl.CreateRenderer((Window*)window, -1, (uint)RendererFlags.Accelerated);
             sdl.RenderSetVSync((Renderer*)renderer, 1);
         }
-
-        if (renderer == IntPtr.Zero)
+        unsafe
         {
-            var ex = sdl.GetErrorAsException();
-            if (ex != null)
-            {
-                throw ex;
-            }
-
-            throw new Exception("Failed to create renderer.");
-        }
-
-        var startX = 100;
-        var startY = 100;
-        var endX = 200;
-        var endY = 200;
-
-        bool quit = false;
+             var fontTexture = LoadTextureFromImage(sdl, (Renderer*)renderer, "assets/font_img.bmp");
+             var font = new BitmapFont(sdl, (Renderer*)renderer, fontTexture);
+             gctx = new GameContext(sdl, renderer, new Game(), font);
+        } 
         while (!quit)
         {
+            //input
             while (sdl.PollEvent(ref ev) != 0)
             {
                 if (ev.Type == (uint)EventType.Quit)
-                {
                     quit = true;
-                    break;
-                }
-
-                switch (ev.Type)
-                {
-                    case (uint)EventType.Windowevent:
-                    {
-                        switch (ev.Window.Event)
-                        {
-                            case (byte)WindowEventID.Shown:
-                            case (byte)WindowEventID.Exposed:
-                            {
-                                break;
-                            }
-                            case (byte)WindowEventID.Hidden:
-                            {
-                                break;
-                            }
-                            case (byte)WindowEventID.Moved:
-                            {
-                                break;
-                            }
-                            case (byte)WindowEventID.SizeChanged:
-                            {
-                                break;
-                            }
-                            case (byte)WindowEventID.Minimized:
-                            case (byte)WindowEventID.Maximized:
-                            case (byte)WindowEventID.Restored:
-                                break;
-                            case (byte)WindowEventID.Enter:
-                            {
-                                break;
-                            }
-                            case (byte)WindowEventID.Leave:
-                            {
-                                break;
-                            }
-                            case (byte)WindowEventID.FocusGained:
-                            {
-                                break;
-                            }
-                            case (byte)WindowEventID.FocusLost:
-                            {
-                                break;
-                            }
-                            case (byte)WindowEventID.Close:
-                            {
-                                break;
-                            }
-                            case (byte)WindowEventID.TakeFocus:
-                            {
-                                unsafe
-                                {
-                                    sdl.SetWindowInputFocus(sdl.GetWindowFromID(ev.Window.WindowID));
-                                }
-
-                                break;
-                            }
-                        }
-
-                        break;
-                    }
-
-                    case (uint)EventType.Fingermotion:
-                    {
-                        break;
-                    }
-
-                    case (uint)EventType.Mousemotion:
-                    {
-                        if (keyboardState[(byte)KeyCode.LShift] > 0)
-                        {
-                            endX = ev.Motion.X;
-                            endY = ev.Motion.Y;
-                        }
-                        else
-                        {
-                            startX = ev.Motion.X;
-                            startY = ev.Motion.Y;
-                        }
-
-                        break;
-                    }
-
-                    case (uint)EventType.Fingerdown:
-                    {
-                        mouseButtonStates[(byte)MouseButton.Primary] = 1;
-                        break;
-                    }
-                    case (uint)EventType.Mousebuttondown:
-                    {
-                        mouseButtonStates[ev.Button.Button] = 1;
-                        break;
-                    }
-
-                    case (uint)EventType.Fingerup:
-                    {
-                        mouseButtonStates[(byte)MouseButton.Primary] = 0;
-                        break;
-                    }
-
-                    case (uint)EventType.Mousebuttonup:
-                    {
-                        mouseButtonStates[ev.Button.Button] = 0;
-                        break;
-                    }
-
-                    case (uint)EventType.Mousewheel:
-                    {
-                        break;
-                    }
-
-                    case (uint)EventType.Keyup:
-                    {
-                        break;
-                    }
-
-                    case (uint)EventType.Keydown:
-                    {
-                        Console.WriteLine($"Key down: {(KeyCode)ev.Key.Keysym.Scancode}");
-                        break;
-                    }
-                }
             }
 
-            var elapsed = timer.Elapsed;
-            timer.Restart();
+             unsafe{
+                keyboardState = new(sdl.GetKeyboardState(null), (int)KeyCode.Count);
+                }
 
-            // game.render(renderer, RenderEvent{ elapsed, framesRenderedCounter++ });
-            unsafe
+            switch (state)
             {
-                var r = (Renderer *)renderer;
-
-                sdl.SetRenderDrawColor(r, 255, 255, 255, 255);
-                sdl.RenderClear(r);
-
-                sdl.SetRenderDrawColor(r, 255, 0, 0, 255);
-                sdl.RenderDrawLine(r, startX, startY, endX, endY);
-
-                sdl.RenderPresent(r);
+                case GameState.Menu:
+                    UpdateMenu(keyboardState, ref state);
+                    RenderMenu(gctx);
+                    break;
+                case GameState.HighScores:
+                UpdateHighScores(keyboardState, ref state);
+                RenderHighScores(gctx);
+                break;
+                case GameState.Playing:
+                    
+                    gctx.Game.Update(keyboardState);
+                    //game over check
+                   if (gctx.Game.IsGameOver){
+                  Console.WriteLine($"Game Over! Final Score: {gctx.Game.Score}");
+                  HighScoreManager.SaveScore(gctx.Game.Score);
+                  gctx.Game = new Game();
+                  state = GameState.Menu;
+                  }
+                    RenderGame(gctx);
+                    break;
             }
-
-            ++framesRenderedCounter;
+            
+           
         }
 
+        //cleanup
         unsafe
         {
             sdl.DestroyWindow((Window*)window);
